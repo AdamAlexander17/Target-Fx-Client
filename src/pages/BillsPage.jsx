@@ -395,12 +395,16 @@ const BillsPage = () => {
   const [bulkDownloading, setBulkDownloading] = useState(false)
   const [exportingAll, setExportingAll] = useState(false)
   const [downloadFiles, setDownloadFiles] = useState(null)
+  // Download status shown to the user: { kind: 'info' | 'success' | 'error', text }
+  // 'info' stays until replaced; success / error auto-dismiss.
   const [downloadNotice, setDownloadNotice] = useState(null)
+  const notify = useCallback((kind, title, text = '') => setDownloadNotice({ kind, title, text, at: Date.now() }), [])
   useEffect(() => {
-    if (!downloadNotice) return undefined
-    const t = setTimeout(() => setDownloadNotice(null), 6000)
+    if (!downloadNotice || downloadNotice.kind === 'info') return undefined
+    const t = setTimeout(() => setDownloadNotice(null), downloadNotice.kind === 'error' ? 8000 : 5000)
     return () => clearTimeout(t)
   }, [downloadNotice])
+  const [bulkProgress, setBulkProgress] = useState(null) // { done, total }
   const [selectedMenuOpen, setSelectedMenuOpen] = useState(false)
   const [allMenuOpen, setAllMenuOpen] = useState(false)
   const [visibleColumns, setVisibleColumns] = useState({ login: true, name: true, brokerage: true, gross: true, net: true, actions: true })
@@ -672,7 +676,7 @@ const BillsPage = () => {
         if (Array.isArray(fetched) && fetched.length) list = fetched
       } catch (err) {
         console.error('[Bills] select-all fetch failed:', err)
-        alert(err?.response?.data?.message || 'Could not load all logins; only this page was selected')
+        notify('error', 'Could not select all logins', err?.response?.data?.message || 'Only the logins on this page were selected.')
       } finally {
         setSelectingAll(false)
       }
@@ -714,21 +718,25 @@ const BillsPage = () => {
   // Download bill (PDF) for a single login
   const downloadOne = async (login) => {
     if (!selectedWeekId) return
+    const row = rows.find(r => r.Login === login)
+    const who = row?.Name ? `${login} (${row.Name})` : String(login)
     try {
       setBusyLogin(login)
+      notify('info', 'Preparing bill…', who)
       const downloads = createBillDownloadBatch(setDownloadFiles)
       const res = await brokerAPI.getBillsDetails(selectedWeekId, [login])
       const data = res?.data ?? res
       const bills = data?.Bills ?? data?.bills ?? []
       if (!bills.length) throw new Error('No bill data was returned for this login')
-      const row = rows.find(r => r.Login === login)
       const safeName = String(row?.Name || login).replace(/[^a-z0-9\-_ ]/gi, '_').trim()
       const wk = selectedWeek?.name?.replace(/[^a-z0-9\-_ ]/gi, '_').trim() || `week-${selectedWeekId}`
       const doc = buildBillsPdf(bills, selectedWeek)
       await downloads.add(doc.output('blob'), `bill_${login}_${safeName}_${wk}.pdf`)
       downloads.finish()
+      if (needsManualSave()) notify('success', 'Bill ready', `${who}. Tap Save file to keep it.`)
+      else notify('success', 'Download complete', `Bill for ${who} saved to your Downloads folder.`)
     } catch (err) {
-      alert(err?.response?.data?.message || err.message || 'Failed to download bill')
+      notify('error', 'Download failed', `Bill for ${who}: ${err?.response?.data?.message || err.message || 'unknown error'}`)
     } finally {
       setBusyLogin(null)
     }
@@ -767,12 +775,13 @@ const BillsPage = () => {
     if (presetDirectory === undefined && effectiveMode === 'folder') {
       // Must be the first await after the click so the browser still has user activation
       const picked = await pickBillDirectory()
-      if (picked === null) return { status: 'cancelled', count: 0 }
+      if (picked === null) { setDownloadNotice(null); return { status: 'cancelled', count: 0 } }
       directory = picked || null
     }
     if (effectiveMode === 'folder') effectiveMode = 'individual'
     const downloads = createBillDownloadBatch(setDownloadFiles, { directory })
     const wk = selectedWeek?.name?.replace(/[^a-z0-9\-_ ]/gi, '_').trim() || `week-${selectedWeekId}`
+    setBulkProgress({ done: 0, total: logins.length })
     const CHUNK = 300
     const zip = effectiveMode === 'zip' ? new JSZip() : null
     const combined = effectiveMode === 'combined' ? [] : null
@@ -784,6 +793,7 @@ const BillsPage = () => {
       const bills = data?.Bills ?? data?.bills ?? []
       for (let i = 0; i < bills.length; i++) {
         const b = bills[i]
+        setBulkProgress({ done: c + i + 1, total: logins.length })
         // Skip bills whose Net Amount is zero — nothing to settle
         if (computeBillNet(b) === 0) continue
         if (combined) { combined.push(b); savedCount++; continue }
@@ -797,7 +807,8 @@ const BillsPage = () => {
       }
     }
     if (savedCount === 0) {
-      alert('No bills with a non-zero Net Amount to download')
+      notify('info', 'Nothing to download', 'Every selected bill has a zero Net Amount.')
+      setTimeout(() => setDownloadNotice(n => (n?.kind === 'info' ? null : n)), 5000)
       return { status: 'empty', count: 0 }
     }
     if (zip) {
@@ -814,15 +825,19 @@ const BillsPage = () => {
 
   const announceBulkResult = ({ status, count }) => {
     const n = `${count} bill${count === 1 ? '' : 's'}`
-    if (needsManualSave() && status !== 'folder') return // the Save dialog is the feedback
-    if (status === 'folder') setDownloadNotice(`${n} saved as PDF files in the selected folder`)
-    else if (status === 'zip') setDownloadNotice(`ZIP with ${n} downloaded`)
-    else if (status === 'combined') setDownloadNotice(`One PDF with ${n} downloaded`)
-    else if (status === 'individual' && !needsManualSave()) {
+    if (status === 'cancelled' || status === 'empty') return
+    if (needsManualSave() && status !== 'folder') {
+      notify('success', count === 1 ? 'Bill ready' : 'Bills ready', `${n} prepared. Tap Save file in the dialog to keep ${count === 1 ? 'it' : 'them'}.`)
+      return
+    }
+    if (status === 'folder') notify('success', 'Download complete', `${n} saved as PDF files in the selected folder.`)
+    else if (status === 'zip') notify('success', 'Download complete', `ZIP with ${n} saved to your Downloads folder.`)
+    else if (status === 'combined') notify('success', 'Download complete', `One PDF with ${n} saved to your Downloads folder.`)
+    else if (status === 'individual') {
       const chromium = typeof navigator !== 'undefined' && /Chrome|Chromium|Edg/i.test(navigator.userAgent)
-      setDownloadNotice(count > 1 && chromium
-        ? `${n} sent to Downloads. If the browser asks to allow multiple downloads, click Allow once and every file will be saved.`
-        : `${n} downloaded as PDF files`)
+      notify('success', 'Download complete', count > 1 && chromium
+        ? `${n} sent to your Downloads folder. If the browser asks to allow multiple downloads, click Allow once.`
+        : `${n} saved to your Downloads folder.`)
     }
   }
 
@@ -831,6 +846,7 @@ const BillsPage = () => {
     if (!selectedWeekId || selected.size === 0) return
     try {
       setBulkDownloading(true)
+      notify('info', 'Download started', `Preparing ${selected.size} selected bill${selected.size === 1 ? '' : 's'}…`)
       const result = await runBulkDownload({
         logins: Array.from(selected),
         nameByLogin: new Map(rows.map(r => [String(r.Login), r.Name])),
@@ -840,9 +856,10 @@ const BillsPage = () => {
       })
       announceBulkResult(result)
     } catch (err) {
-      alert(err?.response?.data?.message || err.message || 'Failed to download selected bills')
+      notify('error', 'Download failed', err?.response?.data?.message || err.message || 'The selected bills could not be downloaded.')
     } finally {
       setBulkDownloading(false)
+      setBulkProgress(null)
     }
   }
 
@@ -851,10 +868,11 @@ const BillsPage = () => {
     if (!selectedWeekId) return
     try {
       setExportingAll(true)
+      notify('info', 'Download started', 'Preparing all bills…')
       // Folder picker first (Chrome/Edge) — it needs the click's user activation,
       // which the summary refetch below could otherwise consume.
       const directory = await pickFolderFor(mode)
-      if (directory === null) return
+      if (directory === null) { setDownloadNotice(null); return }
       const total = pagination?.total ?? 0
       let list
       if (total > 0 && rows.length >= total) {
@@ -879,7 +897,8 @@ const BillsPage = () => {
         .map(r => r.Login)
         .filter(v => v != null)
       if (!logins.length) {
-        alert('No bills with a non-zero Net Amount to download')
+        notify('info', 'Nothing to download', 'Every bill has a zero Net Amount.')
+        setTimeout(() => setDownloadNotice(n => (n?.kind === 'info' ? null : n)), 5000)
         return
       }
       const result = await runBulkDownload({
@@ -892,9 +911,10 @@ const BillsPage = () => {
       })
       announceBulkResult(result)
     } catch (err) {
-      alert(err?.response?.data?.message || err.message || 'Failed to export all bills')
+      notify('error', 'Download failed', err?.response?.data?.message || err.message || 'The bills could not be downloaded.')
     } finally {
       setExportingAll(false)
+      setBulkProgress(null)
     }
   }
 
@@ -910,15 +930,45 @@ const BillsPage = () => {
     <div className="report-viewport flex bg-gray-50 max-sm:bg-white">
       {downloadFiles && <BillDownloadDialog files={downloadFiles} onClose={() => setDownloadFiles(null)} />}
       {downloadNotice && (
-        <div role="status" className="fixed bottom-20 sm:bottom-6 left-1/2 -translate-x-1/2 z-[90] max-w-[92vw] rounded-xl bg-[#1F2937] text-white text-[13px] font-medium px-4 py-2.5 shadow-[0_10px_30px_rgba(15,23,42,0.3)] flex items-center gap-2">
-          <svg className="w-4 h-4 text-emerald-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" /></svg>
-          <span>{downloadNotice}</span>
+        <div
+          role={downloadNotice.kind === 'error' ? 'alert' : 'status'}
+          aria-live="polite"
+          className="bill-toast fixed z-[120] left-3 right-3 bottom-[calc(76px+var(--app-safe-bottom,0px))] sm:left-auto sm:right-6 sm:bottom-6 sm:w-[380px]"
+        >
+          <div className={`flex items-start gap-3 rounded-2xl border bg-white px-4 py-3.5 shadow-[0_12px_32px_rgba(15,23,42,0.16)] font-outfit ${
+            downloadNotice.kind === 'error' ? 'border-red-200' : downloadNotice.kind === 'success' ? 'border-emerald-200' : 'border-[#D5DEEA]'
+          }`}>
+            <span className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${
+              downloadNotice.kind === 'error' ? 'bg-red-50 text-red-600' : downloadNotice.kind === 'success' ? 'bg-emerald-50 text-emerald-600' : 'bg-blue-50 text-[#2563EB]'
+            }`}>
+              {downloadNotice.kind === 'info' && (
+                <svg className="h-5 w-5 animate-spin" fill="none" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="2.5" className="opacity-20" /><path d="M21 12a9 9 0 00-9-9" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" /></svg>
+              )}
+              {downloadNotice.kind === 'success' && (
+                <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.2} d="M5 13l4 4L19 7" /></svg>
+              )}
+              {downloadNotice.kind === 'error' && (
+                <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.2} d="M12 9v4m0 4h.01M10.3 3.9L2.6 17.2A2 2 0 004.3 20h15.4a2 2 0 001.7-2.8L13.7 3.9a2 2 0 00-3.4 0z" /></svg>
+              )}
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-[14px] font-semibold leading-5 text-[#1F2937]">{downloadNotice.title}</p>
+              {downloadNotice.text && <p className="mt-0.5 text-[12.5px] leading-[18px] text-[#64748B] break-words">{downloadNotice.text}</p>}
+            </div>
+            {downloadNotice.kind !== 'info' && (
+              <button type="button" onClick={() => setDownloadNotice(null)} aria-label="Dismiss" className="-mr-1 -mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#94A3B8] hover:bg-slate-100 hover:text-[#475569]">
+                <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
+              </button>
+            )}
+          </div>
         </div>
       )}
       {(bulkDownloading || exportingAll) && (
         <LoadingSpinner
-          message={exportingAll ? 'Exporting all bills…' : 'Downloading selected bills…'}
-          subtitle="Please wait"
+          message={bulkProgress && bulkProgress.total > 0
+            ? `Preparing bills… ${Math.min(bulkProgress.done, bulkProgress.total)} of ${bulkProgress.total}`
+            : exportingAll ? 'Preparing all bills…' : 'Preparing selected bills…'}
+          subtitle="Please keep this page open until the download finishes"
         />
       )}
       <div className="hidden lg:block">
