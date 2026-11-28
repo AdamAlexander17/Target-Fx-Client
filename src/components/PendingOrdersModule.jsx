@@ -20,6 +20,7 @@ import ColumnFilterTrigger from './ColumnFilterTrigger'
 import ColumnFilterMenu from './ColumnFilterMenu'
 import useColumnFilters from '../hooks/useColumnFilters'
 import { columnFiltersForRequest, matchesColumnFilter, rowFieldValue, sortRowsByColumn } from '../utils/columnFilters'
+import useLastKnownTotalPages from '../hooks/useLastKnownTotalPages'
 
 const orderFilterKind = key => key === 'timeSetup' ? 'date' : ['symbol', 'type', 'state'].includes(key) ? 'text' : 'number'
 const ORDER_RAW_ALIASES = {
@@ -449,9 +450,12 @@ export default function PendingOrdersModule() {
   // locally validated matches across ALL API pages, never just the current page.
   const useServerPage = hasCurrentServerOrders && !hasColumnFilters
   const displayOrders = useServerPage ? serverOrders : filteredOrders.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage)
-  const totalPages = useServerPage
-    ? Math.max(1, Math.ceil(serverTotalOrders / itemsPerPage))
-    : Math.max(1, Math.ceil(filteredOrders.length / itemsPerPage))
+  const totalPages = useLastKnownTotalPages(
+    useServerPage
+      ? Math.max(1, Math.ceil(serverTotalOrders / itemsPerPage))
+      : Math.max(1, Math.ceil(filteredOrders.length / itemsPerPage)),
+    hasColumnFilters || hasCurrentServerOrders,
+  )
 
   // Face cards data - matching desktop layout with persistent state
   const [cards, setCards] = useState([])

@@ -309,7 +309,9 @@ export const GroupProvider = ({ children }) => {
 
   const getActiveGroupFilter = useCallback((moduleName) => activeGroupFilters[moduleName] || null, [activeGroupFilters])
 
-  const getGroupLogins = (groupName) => {
+  // Memoised: pages key effects on these helpers, so a fresh identity on every
+  // provider render used to look like a "group changed" event (resetting paging).
+  const getGroupLogins = useCallback((groupName) => {
     const group = groups.find(g => g.name === groupName)
     if (!group) return []
     if (group.range) {
@@ -320,9 +322,9 @@ export const GroupProvider = ({ children }) => {
       return logins
     }
     return Array.isArray(group.loginIds) ? group.loginIds : []
-  }
+  }, [groups])
 
-  const isLoginInActiveGroup = (login, moduleName) => {
+  const isLoginInActiveGroup = useCallback((login, moduleName) => {
     const activeFilter = activeGroupFilters[moduleName]
     if (!activeFilter) return true
     const group = groups.find(g => g.name === activeFilter)
@@ -333,13 +335,13 @@ export const GroupProvider = ({ children }) => {
       return loginNum >= from && loginNum <= to
     }
     return group.loginIds.includes(String(login)) || group.loginIds.includes(Number(login))
-  }
+  }, [activeGroupFilters, groups])
 
   const filterByActiveGroup = useCallback((items, loginField = 'login', moduleName) => {
     const activeFilter = activeGroupFilters[moduleName]
     if (!activeFilter) return items
     return items.filter(item => isLoginInActiveGroup(item[loginField], moduleName))
-  }, [activeGroupFilters, groups])
+  }, [activeGroupFilters, isLoginInActiveGroup])
 
   const generateLoginRange = (rangeString) => {
     try {

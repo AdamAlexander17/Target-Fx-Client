@@ -4,6 +4,19 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/Favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <script>
+      // iOS Safari/WebKit zooms the whole page when a focused input's text is under 16px
+      // (search boxes here are 11-13px) and leaves it zoomed, cutting off the right side.
+      // maximum-scale=1 disables only that focus zoom on iOS; pinch zoom still works there.
+      // Applied on iOS only so Android and desktop keep the standard viewport.
+      (function () {
+        var ua = navigator.userAgent || ''
+        var ios = /iPhone|iPad|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+        if (!ios) return
+        var meta = document.querySelector('meta[name="viewport"]')
+        if (meta) meta.setAttribute('content', 'width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover')
+      })()
+    </script>
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />

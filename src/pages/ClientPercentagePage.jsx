@@ -19,7 +19,8 @@ import AutoPercentageModal from '../components/AutoPercentageModal'
 import ColumnChooserList from '../components/ColumnChooserList'
 import useColumnResize from '../hooks/useColumnResize.jsx'
 import { ColumnResizeHandle } from '../components/ColumnResizeHandle'
-import { getPercentageType, getPercentageTypeBadgeClass, filterPercentageTypes, percentageSearchType, createPercentageLoader } from '../utils/percentageType'
+import { getPercentageType, getPercentageTypeBadgeClass, filterPercentageTypes, percentageSearchType, createPercentageLoader, percentageColumnValue } from '../utils/percentageType'
+import { sortRowsByColumn } from '../utils/columnFilters'
 import PercentageTypeFilter from '../components/PercentageTypeFilter'
 import { formatDate } from '../utils/dateFormatter'
 
@@ -99,7 +100,14 @@ const ClientPercentagePage = () => {
   const [searchInput, setSearchInput] = useState('')
   const [selectedTypes, setSelectedTypes] = useState([])
   const searchType = percentageSearchType(searchQuery)
-  const useLocalTypeFiltering = selectedTypes.length > 0 || searchType !== null || Boolean(activeGroup)
+  // Header sort keys → keys understood by percentageColumnValue
+  const LOCAL_SORT_KEYS = { client_login: 'login', client_name: 'name', percentage: 'percentage', is_custom: 'type', comment: 'comment', updated_at: 'updatedAt' }
+  const [sortColumn, setSortColumn] = useState('client_login')
+  const [sortDirection, setSortDirection] = useState('asc')
+  const localSortKey = LOCAL_SORT_KEYS[sortColumn] || sortColumn
+  // The API only orders by login. Any other column loads the complete list once
+  // and sorts it here, so every header sorts the same way on desktop and mobile.
+  const useLocalTypeFiltering = selectedTypes.length > 0 || searchType !== null || Boolean(activeGroup) || sortColumn !== 'client_login'
   const serverPage = useLocalTypeFiltering ? 1 : currentPage
   const percentageRequests = useRef(createLatestRequest())
   const percentageLoader = useRef(createPercentageLoader(brokerAPI.getAllClientPercentages))
@@ -247,8 +255,6 @@ const ClientPercentagePage = () => {
   const exportMenuRef = useRef(null)
 
   // Sorting states
-  const [sortColumn, setSortColumn] = useState('client_login')
-  const [sortDirection, setSortDirection] = useState('asc')
 
   // Module filter removed (belongs to Live Dealing)
 
@@ -298,11 +304,12 @@ const ClientPercentagePage = () => {
     try {
       setError('')
 
-      const params = { 
-        page, 
+      const params = {
+        page,
         page_size: itemsPerPage,
-        sort_by: sortColumn === 'client_login' ? 'login' : sortColumn === 'client_name' ? 'name' : sortColumn,
-        sort_order: sortDirection
+        // Server ordering is only used for plain login paging; local mode sorts itself.
+        sort_by: 'login',
+        sort_order: useLocalTypeFiltering ? 'asc' : sortDirection
       }
 
       if (searchQuery.trim() && !searchType) {
@@ -810,10 +817,11 @@ const ClientPercentagePage = () => {
 
 
   const sortedClients = () => {
-    // API handles search and sort — preserve server order, just apply group filter
     const typedClients = filterPercentageTypes(isAuthenticated && !unauthorized && displayedQuery.current?.user === user ? clients : [], selectedTypes)
     const searchedClients = searchType ? filterPercentageTypes(typedClients, [searchType]) : typedClients
-    return filterByActiveGroup(searchedClients, 'client_login', 'clientpercentage')
+    const grouped = filterByActiveGroup(searchedClients, 'client_login', 'clientpercentage')
+    // Sort locally so every column orders correctly, whatever the API returned.
+    return sortRowsByColumn(grouped, percentageColumnValue, localSortKey, sortDirection)
   }
 
   // Pagination
@@ -1362,13 +1370,9 @@ const ClientPercentagePage = () => {
                         case 'login': cell = renderHeaderCell('client_login', 'Client Login', 'client_login'); break
                         case 'clientName': cell = renderHeaderCell('client_name', 'Client Name', 'client_name'); break
                         case 'percentage': cell = renderHeaderCell('percentage', 'Percentage', 'percentage'); break
-                        case 'type': cell = renderHeaderCell('is_custom', 'Type'); break
-                        case 'comment': cell = (
-                          <th className="px-4 py-3 text-left text-xs font-semibold text-white uppercase tracking-wider" style={{ backgroundColor: '#2563eb' }}>
-                            Comment
-                          </th>
-                        ); break
-                        case 'updatedAt': cell = renderHeaderCell('updated_at', 'Last Updated'); break
+                        case 'type': cell = renderHeaderCell('is_custom', 'Type', 'is_custom'); break
+                        case 'comment': cell = renderHeaderCell('comment', 'Comment', 'comment'); break
+                        case 'updatedAt': cell = renderHeaderCell('updated_at', 'Last Updated', 'updated_at'); break
                         case 'actions': cell = canSetPercentage ? (
                           <th className="px-4 py-3 text-left text-xs font-semibold text-white uppercase tracking-wider" style={{ backgroundColor: '#2563eb' }}>
                             Actions

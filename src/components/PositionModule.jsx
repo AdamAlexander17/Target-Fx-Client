@@ -26,6 +26,7 @@ import ColumnFilterTrigger from './ColumnFilterTrigger'
 import ColumnFilterMenu from './ColumnFilterMenu'
 import useColumnFilters from '../hooks/useColumnFilters'
 import { columnFiltersForRequest, matchesColumnFilter } from '../utils/columnFilters'
+import useLastKnownTotalPages from '../hooks/useLastKnownTotalPages'
 
 const POSITION_TEXT_COLUMNS = new Set(['symbol', 'action', 'netType', 'firstName', 'middleName', 'lastName', 'email', 'phone', 'reason', 'comment'])
 const POSITION_FIELD_ALIASES = { updated: 'timeUpdate', netType: 'action', netVolume: 'volume', totalProfit: 'profit' }
@@ -713,9 +714,12 @@ export default function PositionModule() {
   const validatedRegularPositions = hasRegularColumnFilters && !hasCurrentServerPositions
     ? []
     : positionFilterRows(isMobileRegularServerMode ? serverPositions : filteredPositions, positionColumns.filters, positionRawValue)
-  const mobileRegularTotalPages = isMobileRegularServerMode
-    ? Math.max(1, Math.ceil(serverPositionsTotal / itemsPerPage))
-    : Math.max(1, Math.ceil(validatedRegularPositions.length / itemsPerPage))
+  const mobileRegularTotalPages = useLastKnownTotalPages(
+    isMobileRegularServerMode
+      ? Math.max(1, Math.ceil(serverPositionsTotal / itemsPerPage))
+      : Math.max(1, Math.ceil(validatedRegularPositions.length / itemsPerPage)),
+    hasRegularColumnFilters || hasCurrentServerPositions,
+  )
   const mobileRegularPage = isMobileRegularServerMode ? currentPage : Math.min(Math.max(1, currentPage), mobileRegularTotalPages)
   // Server pages are already sliced; collected results are paginated locally.
   const mobileRegularDisplayedPositions = isMobileRegularServerMode

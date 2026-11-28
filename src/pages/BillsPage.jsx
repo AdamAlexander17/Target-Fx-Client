@@ -21,7 +21,7 @@ import ClientPositionsModal from '../components/ClientPositionsModal'
 import ClientDetailsMobileModal from '../components/ClientDetailsMobileModal'
 import { useGroups } from '../contexts/groupContextStore'
 import { formatDate } from '../utils/dateFormatter'
-import { createBillDownloadBatch } from '../utils/billDownloads'
+import { createBillDownloadBatch, pickBillDirectory, supportsDirectorySave, isMobileBrowser, needsManualSave } from '../utils/billDownloads'
 import BillDownloadDialog from '../components/BillDownloadDialog'
 
 const fmtMoney = (n) => {
@@ -363,6 +363,8 @@ const BillsPage = () => {
     }, 350)
     return () => clearTimeout(timer)
   }, [searchInput, search])
+  // A new search term means a different result set — drop stale selections
+  useEffect(() => { setSelected(new Set()) }, [search])
   const [sortBy, setSortBy] = useState('login')
   const [sortOrder, setSortOrder] = useState('asc')
   const [hideZeroNet, setHideZeroNet] = useState(true)
@@ -383,6 +385,9 @@ const BillsPage = () => {
     return logins
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeGroupFilters, getActiveGroupFilter, getGroupLogins])
+  // Content key: effects below react only when the *logins* change, never to a
+  // new array identity produced by a context re-render.
+  const groupKey = groupMt5Accounts.join(',')
 
   const [selected, setSelected] = useState(() => new Set())
   const [busyLogin, setBusyLogin] = useState(null)
@@ -390,6 +395,12 @@ const BillsPage = () => {
   const [bulkDownloading, setBulkDownloading] = useState(false)
   const [exportingAll, setExportingAll] = useState(false)
   const [downloadFiles, setDownloadFiles] = useState(null)
+  const [downloadNotice, setDownloadNotice] = useState(null)
+  useEffect(() => {
+    if (!downloadNotice) return undefined
+    const t = setTimeout(() => setDownloadNotice(null), 6000)
+    return () => clearTimeout(t)
+  }, [downloadNotice])
   const [selectedMenuOpen, setSelectedMenuOpen] = useState(false)
   const [allMenuOpen, setAllMenuOpen] = useState(false)
   const [visibleColumns, setVisibleColumns] = useState({ login: true, name: true, brokerage: true, gross: true, net: true, actions: true })
@@ -546,11 +557,14 @@ const BillsPage = () => {
     return () => { cancelled = true }
   }, [])
 
-  // Reset to page 1 when an active group changes
+  // Reset to page 1 when the active group filter really changes (not on mount)
+  const groupKeyRef = useRef(groupKey)
   useEffect(() => {
+    if (groupKeyRef.current === groupKey) return
+    groupKeyRef.current = groupKey
     setPage(1)
     setSelected(new Set())
-  }, [groupMt5Accounts])
+  }, [groupKey])
 
   // Fetch summary when selection / paging / search changes
   useEffect(() => {
@@ -584,15 +598,29 @@ const BillsPage = () => {
           data?.data ?? data?.rows ?? (Array.isArray(data) ? data : [])
         const finalList = Array.isArray(list) ? list : []
         setRows(finalList)
-        setPagination(data?.pagination ?? { page, limit, total: finalList.length, total_pages: 1 })
-        setTotals(data?.totals ?? { TotalBrokerage: 0, TotalGrossAmount: 0, TotalNetAmount: 0 })
-        // Clear selections that no longer exist
-        setSelected(prev => {
-          const next = new Set()
-          const visibleLogins = new Set(finalList.map(r => r.Login))
-          prev.forEach(l => { if (visibleLogins.has(l)) next.add(l) })
-          return next
+        // Normalise paging info. If the API omits total_pages, derive it from the
+        // total count; if even that is missing, keep the last known value so the
+        // "x / N" indicator never flashes "/ 1" while moving between pages.
+        setPagination(prev => {
+          const pg = data?.pagination ?? data?.meta ?? {}
+          const totalCount = Number(pg.total ?? pg.totalCount ?? pg.count ?? data?.total ?? NaN)
+          const usedLimit = Number(pg.limit ?? pg.per_page ?? pg.perPage ?? limit) || limit
+          let totalPages = Number(pg.total_pages ?? pg.totalPages ?? pg.pages ?? NaN)
+          if (!Number.isFinite(totalPages) || totalPages < 1) {
+            if (Number.isFinite(totalCount)) totalPages = Math.max(1, Math.ceil(totalCount / usedLimit))
+            else if (finalList.length < usedLimit && page === 1) totalPages = 1
+            else totalPages = Math.max(prev?.total_pages || 1, page)
+          }
+          return {
+            page: Number(pg.page ?? pg.current_page ?? page) || page,
+            limit: usedLimit,
+            total: Number.isFinite(totalCount) ? totalCount : (prev?.total || finalList.length),
+            total_pages: totalPages,
+          }
         })
+        setTotals(data?.totals ?? { TotalBrokerage: 0, TotalGrossAmount: 0, TotalNetAmount: 0 })
+        // Selections are kept across pages; they are reset explicitly when the
+        // week, search, group filter or hide-zero toggle changes.
       } catch (err) {
         if (!cancelled) {
           console.error('[Bills] summary failed:', err)
@@ -605,7 +633,8 @@ const BillsPage = () => {
     }
     load()
     return () => { cancelled = true }
-  }, [selectedWeekId, page, limit, search, sortBy, sortOrder, groupMt5Accounts, hideZeroNet, weeksLoading])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedWeekId, page, limit, search, sortBy, sortOrder, groupKey, hideZeroNet, weeksLoading])
 
   const selectedWeek = useMemo(
     () => weeks.find(w => Number(w.id) === Number(selectedWeekId)) || null,
@@ -615,12 +644,43 @@ const BillsPage = () => {
   const allSelected = rows.length > 0 && rows.filter(r => Number(r.TotalNetAmount) !== 0).every(r => selected.has(r.Login))
   const someSelected = selected.size > 0 && !allSelected
 
-  const toggleAll = () => {
+  const [selectingAll, setSelectingAll] = useState(false)
+
+  // Header checkbox: unticks everything, or ticks every login across ALL pages
+  // (fetches the full list when the table is paginated).
+  const toggleAll = async () => {
+    if (allSelected) { setSelected(new Set()); return }
+    const total = pagination?.total ?? 0
+    let list = rows
+    if (total > rows.length && selectedWeekId) {
+      try {
+        setSelectingAll(true)
+        const full = await brokerAPI.getBillsSummary({
+          week_id: selectedWeekId,
+          page: 1,
+          limit: Math.max(total, rows.length, 1),
+          search,
+          mt5Accounts: groupMt5Accounts,
+          sortBy,
+          sortOrder,
+          hideZeroNet,
+        })
+        const fullData = full?.data ?? full
+        const fetched =
+          fullData?.bills ?? fullData?.Bills ?? fullData?.summary ?? fullData?.Summary ??
+          fullData?.data ?? fullData?.rows ?? (Array.isArray(fullData) ? fullData : [])
+        if (Array.isArray(fetched) && fetched.length) list = fetched
+      } catch (err) {
+        console.error('[Bills] select-all fetch failed:', err)
+        alert(err?.response?.data?.message || 'Could not load all logins; only this page was selected')
+      } finally {
+        setSelectingAll(false)
+      }
+    }
     setSelected(prev => {
-      if (allSelected) return new Set()
       const next = new Set(prev)
-      rows.forEach(r => {
-        if (Number(r.TotalNetAmount) !== 0) next.add(r.Login)
+      list.forEach(r => {
+        if (r?.Login != null && Number(r.TotalNetAmount) !== 0) next.add(r.Login)
       })
       return next
     })
@@ -674,50 +734,111 @@ const BillsPage = () => {
     }
   }
 
-  // Download bills (PDF) for selected logins, fetched in chunks of 300
-  // mode: 'individual' → one PDF file per login (saved one-by-one); 'zip' → one .zip with one PDF per login
+  // ── Bulk download core ──────────────────────────────────────────────────────
+  // mode: 'individual' → one PDF per login
+  //       'zip'        → one .zip containing one PDF per login
+  //       'combined'   → ONE PDF with every bill (each login on its own page)
+  //
+  // Browsers block every automatic download after the first one per click
+  // (Chrome / Edge / all mobile browsers), which is why "individual" used to
+  // deliver only a single file. Now:
+  //   • Chrome / Edge desktop → ask for a folder once, write every PDF into it
+  //   • Mobile browsers       → bundle the PDFs into a single ZIP (one tap = one file)
+  //   • Telegram mini-app     → queue the files in the save dialog (one tap each)
+  //   • Firefox / Safari      → sequential downloads with a short gap (they allow it)
+  const resolveBulkMode = (mode) => {
+    if (mode === 'folder') return supportsDirectorySave() ? 'folder' : 'individual'
+    if (mode !== 'individual') return mode
+    if (needsManualSave()) return 'individual' // files are listed in the Save dialog
+    if (isMobileBrowser()) return 'zip'
+    return 'individual'
+  }
+
+  // Picks the save folder on Chrome/Edge desktop. Call it as the FIRST await of a click.
+  // Returns the handle, null when the user cancelled, or undefined when not applicable.
+  const pickFolderFor = async (mode) => {
+    if (resolveBulkMode(mode) !== 'folder') return undefined
+    return pickBillDirectory()
+  }
+
+  const runBulkDownload = async ({ logins, nameByLogin, mode, zipName, combinedName, directory: presetDirectory }) => {
+    let effectiveMode = resolveBulkMode(mode)
+    let directory = presetDirectory || null
+    if (presetDirectory === undefined && effectiveMode === 'folder') {
+      // Must be the first await after the click so the browser still has user activation
+      const picked = await pickBillDirectory()
+      if (picked === null) return { status: 'cancelled', count: 0 }
+      directory = picked || null
+    }
+    if (effectiveMode === 'folder') effectiveMode = 'individual'
+    const downloads = createBillDownloadBatch(setDownloadFiles, { directory })
+    const wk = selectedWeek?.name?.replace(/[^a-z0-9\-_ ]/gi, '_').trim() || `week-${selectedWeekId}`
+    const CHUNK = 300
+    const zip = effectiveMode === 'zip' ? new JSZip() : null
+    const combined = effectiveMode === 'combined' ? [] : null
+    let savedCount = 0
+    for (let c = 0; c < logins.length; c += CHUNK) {
+      const chunk = logins.slice(c, c + CHUNK)
+      const res = await brokerAPI.getBillsDetails(selectedWeekId, chunk)
+      const data = res?.data ?? res
+      const bills = data?.Bills ?? data?.bills ?? []
+      for (let i = 0; i < bills.length; i++) {
+        const b = bills[i]
+        // Skip bills whose Net Amount is zero — nothing to settle
+        if (computeBillNet(b) === 0) continue
+        if (combined) { combined.push(b); savedCount++; continue }
+        const nm = b.Name || nameByLogin.get(String(b.Login)) || b.Login
+        const safeName = String(nm).replace(/[^a-z0-9\-_ ]/gi, '_').trim()
+        const filename = `bill_${b.Login}_${safeName}_${wk}.pdf`
+        const doc = buildBillPdf(b, selectedWeek)
+        if (zip) zip.file(filename, doc.output('blob'))
+        else await downloads.add(doc.output('blob'), filename)
+        savedCount++
+      }
+    }
+    if (savedCount === 0) {
+      alert('No bills with a non-zero Net Amount to download')
+      return { status: 'empty', count: 0 }
+    }
+    if (zip) {
+      const blob = await zip.generateAsync({ type: 'blob' })
+      await downloads.add(blob, `${zipName}_${wk}.zip`)
+    }
+    if (combined) {
+      const doc = buildBillsPdf(combined, selectedWeek)
+      await downloads.add(doc.output('blob'), `${combinedName}_${wk}.pdf`)
+    }
+    downloads.finish()
+    return { status: directory ? 'folder' : effectiveMode, count: savedCount }
+  }
+
+  const announceBulkResult = ({ status, count }) => {
+    const n = `${count} bill${count === 1 ? '' : 's'}`
+    if (needsManualSave() && status !== 'folder') return // the Save dialog is the feedback
+    if (status === 'folder') setDownloadNotice(`${n} saved as PDF files in the selected folder`)
+    else if (status === 'zip') setDownloadNotice(`ZIP with ${n} downloaded`)
+    else if (status === 'combined') setDownloadNotice(`One PDF with ${n} downloaded`)
+    else if (status === 'individual' && !needsManualSave()) {
+      const chromium = typeof navigator !== 'undefined' && /Chrome|Chromium|Edg/i.test(navigator.userAgent)
+      setDownloadNotice(count > 1 && chromium
+        ? `${n} sent to Downloads. If the browser asks to allow multiple downloads, click Allow once and every file will be saved.`
+        : `${n} downloaded as PDF files`)
+    }
+  }
+
+  // Download bills for the SELECTED logins
   const downloadSelected = async (mode = 'individual') => {
     if (!selectedWeekId || selected.size === 0) return
     try {
       setBulkDownloading(true)
-      const downloads = createBillDownloadBatch(setDownloadFiles)
-      const logins = Array.from(selected)
-      const wk = selectedWeek?.name?.replace(/[^a-z0-9\-_ ]/gi, '_').trim() || `week-${selectedWeekId}`
-      const nameByLogin = new Map(rows.map(r => [String(r.Login), r.Name]))
-      const CHUNK = 300
-      const zip = mode === 'zip' ? new JSZip() : null
-      let savedCount = 0
-      for (let c = 0; c < logins.length; c += CHUNK) {
-        const chunk = logins.slice(c, c + CHUNK)
-        const res = await brokerAPI.getBillsDetails(selectedWeekId, chunk)
-        const data = res?.data ?? res
-        const bills = data?.Bills ?? data?.bills ?? []
-        for (let i = 0; i < bills.length; i++) {
-          const b = bills[i]
-          // Skip bills whose Net Amount is zero — nothing to settle
-          if (computeBillNet(b) === 0) continue
-          const nm = b.Name || nameByLogin.get(String(b.Login)) || b.Login
-          const safeName = String(nm).replace(/[^a-z0-9\-_ ]/gi, '_').trim()
-          const filename = `bill_${b.Login}_${safeName}_${wk}.pdf`
-          const doc = buildBillPdf(b, selectedWeek)
-          if (zip) {
-            const blob = doc.output('blob')
-            zip.file(filename, blob)
-          } else {
-            await downloads.add(doc.output('blob'), filename)
-          }
-          savedCount++
-        }
-      }
-      if (savedCount === 0) {
-        alert('No bills with a non-zero Net Amount to download')
-        return
-      }
-      if (zip) {
-        const blob = await zip.generateAsync({ type: 'blob' })
-        await downloads.add(blob, `bills_${wk}.zip`)
-      }
-      downloads.finish()
+      const result = await runBulkDownload({
+        logins: Array.from(selected),
+        nameByLogin: new Map(rows.map(r => [String(r.Login), r.Name])),
+        mode,
+        zipName: 'bills',
+        combinedName: 'bills_selected',
+      })
+      announceBulkResult(result)
     } catch (err) {
       alert(err?.response?.data?.message || err.message || 'Failed to download selected bills')
     } finally {
@@ -725,19 +846,18 @@ const BillsPage = () => {
     }
   }
 
-  // Download ALL filtered bills — chunked; 'individual' → one PDF per login, 'zip' → .zip
+  // Download ALL filtered bills
   const exportAll = async (mode = 'individual') => {
     if (!selectedWeekId) return
     try {
       setExportingAll(true)
-      const downloads = createBillDownloadBatch(setDownloadFiles)
-      // We already know the total from the table's last summary fetch — no need to
-      // probe the API again. Just request the full page (or reuse current rows if
-      // they already cover the whole result set).
+      // Folder picker first (Chrome/Edge) — it needs the click's user activation,
+      // which the summary refetch below could otherwise consume.
+      const directory = await pickFolderFor(mode)
+      if (directory === null) return
       const total = pagination?.total ?? 0
       let list
       if (total > 0 && rows.length >= total) {
-        // Current state already contains all bills for this week/group/search
         list = rows
       } else {
         const full = await brokerAPI.getBillsSummary({
@@ -753,7 +873,8 @@ const BillsPage = () => {
           fullData?.rows ?? (Array.isArray(fullData) ? fullData : [])
       }
       // Skip rows whose Net Amount is already zero in the summary — saves a fetch + a PDF render
-      const logins = (Array.isArray(list) ? list : [])
+      const safeList = Array.isArray(list) ? list : []
+      const logins = safeList
         .filter(r => Number(r.TotalNetAmount) !== 0)
         .map(r => r.Login)
         .filter(v => v != null)
@@ -761,42 +882,15 @@ const BillsPage = () => {
         alert('No bills with a non-zero Net Amount to download')
         return
       }
-      const wk = selectedWeek?.name?.replace(/[^a-z0-9\-_ ]/gi, '_').trim() || `week-${selectedWeekId}`
-      const nameByLogin = new Map((Array.isArray(list) ? list : []).map(r => [String(r.Login), r.Name]))
-      const CHUNK = 300
-      const zip = mode === 'zip' ? new JSZip() : null
-      let savedCount = 0
-      for (let c = 0; c < logins.length; c += CHUNK) {
-        const chunk = logins.slice(c, c + CHUNK)
-        const res = await brokerAPI.getBillsDetails(selectedWeekId, chunk)
-        const data = res?.data ?? res
-        const bills = data?.Bills ?? data?.bills ?? []
-        for (let i = 0; i < bills.length; i++) {
-          const b = bills[i]
-          // Safety: skip if details still resolve to zero net
-          if (computeBillNet(b) === 0) continue
-          const nm = b.Name || nameByLogin.get(String(b.Login)) || b.Login
-          const safeName = String(nm).replace(/[^a-z0-9\-_ ]/gi, '_').trim()
-          const filename = `bill_${b.Login}_${safeName}_${wk}.pdf`
-          const doc = buildBillPdf(b, selectedWeek)
-          if (zip) {
-            const blob = doc.output('blob')
-            zip.file(filename, blob)
-          } else {
-            await downloads.add(doc.output('blob'), filename)
-          }
-          savedCount++
-        }
-      }
-      if (savedCount === 0) {
-        alert('No bills with a non-zero Net Amount to download')
-        return
-      }
-      if (zip) {
-        const blob = await zip.generateAsync({ type: 'blob' })
-        await downloads.add(blob, `bills_all_${wk}.zip`)
-      }
-      downloads.finish()
+      const result = await runBulkDownload({
+        logins,
+        nameByLogin: new Map(safeList.map(r => [String(r.Login), r.Name])),
+        mode,
+        zipName: 'bills_all',
+        combinedName: 'bills_all',
+        directory,
+      })
+      announceBulkResult(result)
     } catch (err) {
       alert(err?.response?.data?.message || err.message || 'Failed to export all bills')
     } finally {
@@ -815,6 +909,12 @@ const BillsPage = () => {
   return (
     <div className="report-viewport flex bg-gray-50 max-sm:bg-white">
       {downloadFiles && <BillDownloadDialog files={downloadFiles} onClose={() => setDownloadFiles(null)} />}
+      {downloadNotice && (
+        <div role="status" className="fixed bottom-20 sm:bottom-6 left-1/2 -translate-x-1/2 z-[90] max-w-[92vw] rounded-xl bg-[#1F2937] text-white text-[13px] font-medium px-4 py-2.5 shadow-[0_10px_30px_rgba(15,23,42,0.3)] flex items-center gap-2">
+          <svg className="w-4 h-4 text-emerald-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" /></svg>
+          <span>{downloadNotice}</span>
+        </div>
+      )}
       {(bulkDownloading || exportingAll) && (
         <LoadingSpinner
           message={exportingAll ? 'Exporting all bills…' : 'Downloading selected bills…'}
@@ -915,8 +1015,10 @@ const BillsPage = () => {
                 <div ref={selectedMenuRef} className="relative">
                   <div className="flex h-10 rounded-md bg-white border border-[#E5E7EB] shadow-sm text-gray-700 overflow-hidden">
                     <button
-                      onClick={() => setSelectedMenuOpen(o => !o)}
+                      type="button"
+                      onClick={() => { setSelectedMenuOpen(false); downloadSelected('individual') }}
                       disabled={selected.size === 0 || bulkDownloading || exportingAll}
+                      title="Download a PDF for every selected login"
                       className="px-3 text-sm font-medium hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
                     >
                       <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -936,9 +1038,19 @@ const BillsPage = () => {
                   </div>
                   {selectedMenuOpen && (
                     <div className="absolute right-0 mt-1 w-56 rounded-md bg-white shadow-lg border border-gray-200 z-30 py-1 text-sm">
-                      <button onClick={() => { setSelectedMenuOpen(false); downloadSelected('individual') }} className="w-full text-left px-3 py-2 hover:bg-gray-50 text-gray-700 flex items-center gap-2">
+                      <button type="button" onClick={() => { setSelectedMenuOpen(false); downloadSelected('individual') }} className="w-full text-left px-3 py-2 hover:bg-gray-50 text-gray-700 flex items-center gap-2">
                         <svg className="w-4 h-4 text-black-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1M12 12V4m0 8l-3-3m3 3l3-3" /></svg>
                         Download individual files
+                      </button>
+                      {supportsDirectorySave() && (
+                        <button type="button" onClick={() => { setSelectedMenuOpen(false); downloadSelected('folder') }} className="w-full text-left px-3 py-2 hover:bg-gray-50 text-gray-700 flex items-center gap-2">
+                          <svg className="w-4 h-4 text-black-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7z" /></svg>
+                          <span className="flex flex-col leading-tight"><span>Save all to a folder…</span><span className="text-[11px] text-gray-400">Pick a folder once, no browser prompts</span></span>
+                        </button>
+                      )}
+                      <button type="button" onClick={() => { setSelectedMenuOpen(false); downloadSelected('combined') }} className="w-full text-left px-3 py-2 hover:bg-gray-50 text-gray-700 flex items-center gap-2">
+                        <svg className="w-4 h-4 text-black-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z" /></svg>
+                        Download as single PDF
                       </button>
                       <button onClick={() => { setSelectedMenuOpen(false); downloadSelected('zip') }} className="w-full text-left px-3 py-2 hover:bg-gray-50 text-gray-700 flex items-center gap-2">
                         <svg className="w-4 h-4 text-black-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 8h14M5 12h14M5 16h14M9 4v16" /></svg>
@@ -950,8 +1062,10 @@ const BillsPage = () => {
                 <div ref={allMenuRef} className="relative">
                   <div className="flex h-10 rounded-md bg-white border border-[#E5E7EB] shadow-sm text-gray-700 overflow-hidden">
                     <button
-                      onClick={() => setAllMenuOpen(o => !o)}
+                      type="button"
+                      onClick={() => { setAllMenuOpen(false); exportAll('individual') }}
                       disabled={exportingAll || bulkDownloading || !selectedWeekId}
+                      title="Download a PDF for every login in the list"
                       className="px-3 text-sm font-medium hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
                     >
                       <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -974,6 +1088,16 @@ const BillsPage = () => {
                       <button type="button" onClick={() => { setAllMenuOpen(false); exportAll('individual') }} className="w-full text-left px-3 py-2 hover:bg-gray-50 text-gray-700 flex items-center gap-2">
                         <svg className="w-4 h-4 text-black-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1M12 12V4m0 8l-3-3m3 3l3-3" /></svg>
                         Download individual files
+                      </button>
+                      {supportsDirectorySave() && (
+                        <button type="button" onClick={() => { setAllMenuOpen(false); exportAll('folder') }} className="w-full text-left px-3 py-2 hover:bg-gray-50 text-gray-700 flex items-center gap-2">
+                          <svg className="w-4 h-4 text-black-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7z" /></svg>
+                          <span className="flex flex-col leading-tight"><span>Save all to a folder…</span><span className="text-[11px] text-gray-400">Pick a folder once, no browser prompts</span></span>
+                        </button>
+                      )}
+                      <button type="button" onClick={() => { setAllMenuOpen(false); exportAll('combined') }} className="w-full text-left px-3 py-2 hover:bg-gray-50 text-gray-700 flex items-center gap-2">
+                        <svg className="w-4 h-4 text-black-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z" /></svg>
+                        Download as single PDF
                       </button>
                       <button type="button" onClick={() => { setAllMenuOpen(false); exportAll('zip') }} className="w-full text-left px-3 py-2 hover:bg-gray-50 text-gray-700 flex items-center gap-2">
                         <svg className="w-4 h-4 text-black-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 8h14M5 12h14M5 16h14M9 4v16" /></svg>
@@ -1100,8 +1224,8 @@ const BillsPage = () => {
               {selectedMenuOpen && (
                 <div className="absolute right-0 mt-1.5 w-52 rounded-2xl bg-white shadow-[0_10px_30px_rgba(15,23,42,0.14)] border border-[#D5DEEA] z-30 p-1.5 text-[13px]">
                   <p className="px-2.5 pt-1 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#94A3B8]">Selected ({selected.size})</p>
-                  <button type="button" onClick={() => { setSelectedMenuOpen(false); downloadSelected('individual') }} className="w-full text-left px-2.5 h-9 rounded-xl hover:bg-white/70 text-[#1F2937]">Download individual files</button>
-                  <button type="button" onClick={() => { setSelectedMenuOpen(false); downloadSelected('zip') }} className="w-full text-left px-2.5 h-9 rounded-xl hover:bg-white/70 text-[#1F2937]">Download as ZIP</button>
+                  <button type="button" onClick={() => { setSelectedMenuOpen(false); downloadSelected('combined') }} className="w-full text-left px-2.5 h-9 rounded-xl hover:bg-white/70 text-[#1F2937]">Download as single PDF</button>
+                  <button type="button" onClick={() => { setSelectedMenuOpen(false); downloadSelected('zip') }} className="w-full text-left px-2.5 h-9 rounded-xl hover:bg-white/70 text-[#1F2937]">Download as ZIP <span className="text-[11px] text-[#94A3B8]">(one PDF per login)</span></button>
                 </div>
               )}
             </div>
@@ -1121,8 +1245,8 @@ const BillsPage = () => {
               {allMenuOpen && (
                 <div className="absolute right-0 mt-1.5 w-52 rounded-2xl bg-white shadow-[0_10px_30px_rgba(15,23,42,0.14)] border border-[#D5DEEA] z-30 p-1.5 text-[13px]">
                   <p className="px-2.5 pt-1 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#94A3B8]">All bills</p>
-                  <button type="button" onClick={() => { setAllMenuOpen(false); exportAll('individual') }} className="w-full text-left px-2.5 h-9 rounded-xl hover:bg-white/70 text-[#1F2937]">Download individual files</button>
-                  <button type="button" onClick={() => { setAllMenuOpen(false); exportAll('zip') }} className="w-full text-left px-2.5 h-9 rounded-xl hover:bg-white/70 text-[#1F2937]">Download as ZIP</button>
+                  <button type="button" onClick={() => { setAllMenuOpen(false); exportAll('combined') }} className="w-full text-left px-2.5 h-9 rounded-xl hover:bg-white/70 text-[#1F2937]">Download as single PDF</button>
+                  <button type="button" onClick={() => { setAllMenuOpen(false); exportAll('zip') }} className="w-full text-left px-2.5 h-9 rounded-xl hover:bg-white/70 text-[#1F2937]">Download as ZIP <span className="text-[11px] text-[#94A3B8]">(one PDF per login)</span></button>
                 </div>
               )}
             </div>
@@ -1412,6 +1536,7 @@ const BillsPage = () => {
                       <input
                         type="checkbox"
                         checked={allSelected}
+                        disabled={selectingAll}
                         ref={el => { if (el) el.indeterminate = someSelected }}
                         onChange={toggleAll}
                         className="w-3 h-3 rounded cursor-pointer"
@@ -1566,6 +1691,7 @@ const BillsPage = () => {
                         <input
                           type="checkbox"
                           checked={allSelected}
+                          disabled={selectingAll}
                           ref={el => { if (el) el.indeterminate = someSelected }}
                           onChange={toggleAll}
                           className="w-4 h-4 accent-white cursor-pointer"

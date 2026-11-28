@@ -30,6 +30,7 @@ import { useAuth } from '../contexts/authContextStore'
 import { brokerAPI } from '../services/api'
 import { serverNowDate, serverEpochFromParts, formatTime } from '../utils/dateFormatter'
 import { buildAgentDetailsRequest, parseAgentDetailsReport } from '../utils/agentDetailsReport'
+import useLastKnownTotalPages from '../hooks/useLastKnownTotalPages'
 
 const EMPTY_CLIENT_CACHE = []
 const ignoreCacheUpdate = () => {}
@@ -291,6 +292,8 @@ export default function AgentDetailsReportPage() {
   })
   const totalPages = result.pages ?? (result.total == null ? null : Math.max(1, Math.ceil(result.total / limit)))
   const hasNext = totalPages == null ? result.rows.length === limit : page < totalPages
+  // Shown in the "x / N" box: keeps the last known count while a page loads
+  const shownTotalPages = useLastKnownTotalPages(totalPages, totalPages != null, null)
 
   const shownColumns = columnOrder.map(key => columns.find(([columnKey]) => columnKey === key)).filter(column => column && visibleKeys.includes(column[0]))
   const pinnedStyle = (key, header = false) => {
@@ -343,7 +346,7 @@ export default function AgentDetailsReportPage() {
   const pagination = <div className="flex shrink-0 items-center gap-1.5 md:gap-3">
     <div className="hidden md:block"><PageSizeSelect value={limit} onChange={value => { setLimit(Number(value)); setPage(1) }} options={[25, 50, 100]} /></div>
     <button type="button" disabled={loading || page <= 1} onClick={() => setPage(value => value - 1)} className={iconButton} aria-label="Previous page"><Icon name="left" /></button>
-    <div className="flex items-center gap-1 text-[13px] font-medium text-[#475569] md:text-sm md:font-normal md:text-[#6B7280]"><input aria-label="Current page" type="number" min="1" max={totalPages ?? page} value={page} disabled={loading} onChange={event => { const value = Number(event.target.value); if (Number.isInteger(value) && value >= 1 && value <= (totalPages ?? page)) setPage(value) }} className="report-page-box h-10 w-10 rounded-xl border border-[#E5E7EB] bg-white text-center text-[13px] font-semibold text-[#1F2937] md:h-7 md:w-12 md:rounded-lg md:text-xs [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none" /><span>/</span><span>{totalPages == null ? '-' : Math.max(1, totalPages)}</span></div>
+    <div className="flex items-center gap-1 text-[13px] font-medium text-[#475569] md:text-sm md:font-normal md:text-[#6B7280]"><input aria-label="Current page" type="number" min="1" max={totalPages ?? page} value={page} disabled={loading} onChange={event => { const value = Number(event.target.value); if (Number.isInteger(value) && value >= 1 && value <= (totalPages ?? page)) setPage(value) }} className="report-page-box h-10 w-10 rounded-xl border border-[#E5E7EB] bg-white text-center text-[13px] font-semibold text-[#1F2937] md:h-7 md:w-12 md:rounded-lg md:text-xs [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none" /><span>/</span><span>{shownTotalPages == null ? '-' : Math.max(1, shownTotalPages)}</span></div>
     <button type="button" disabled={loading || !!error || !hasNext} onClick={() => setPage(value => value + 1)} className={iconButton} aria-label="Next page"><Icon name="right" /></button>
   </div>
   const table = (tableColumns, mobile = false) => <table className="w-full min-w-full border-separate border-spacing-0 text-xs">

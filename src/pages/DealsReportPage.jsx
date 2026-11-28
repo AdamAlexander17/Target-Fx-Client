@@ -28,6 +28,7 @@ import { formatTime as apiFormatTime, apiTimeSecond, serverNowDate, serverEpochF
 import { matchesColumnFilter, rowFieldValue, sortRowsByColumn } from '../utils/columnFilters'
 import DateInputDMY from '../components/DateInputDMY'
 import { exportStyledExcel, actionColor } from '../utils/exportStyledExcel'
+import useLastKnownTotalPages from '../hooks/useLastKnownTotalPages'
 
 const EMPTY_CLIENT_CACHE = []
 const ignoreClientUpdate = () => {}
@@ -455,7 +456,7 @@ const DealsReportPage = () => {
 
   const currentResult = result?.key === queryKey ? result : null
   const total = currentResult?.total ?? 0
-  const totalPages = Math.max(1, Math.ceil(total / effectivePageSize))
+  const totalPages = useLastKnownTotalPages(Math.max(1, Math.ceil(total / effectivePageSize)), Boolean(currentResult))
   const deals = !currentResult ? [] : hasColumnFilters
     ? sortRowsByColumn(currentResult.rows, reportSortValue, sortBy, sortOrder).slice((page - 1) * effectivePageSize, page * effectivePageSize)
     : currentResult.rows

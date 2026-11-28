@@ -1,4 +1,5 @@
 import { reportPayload } from './reportPagination.js'
+import { formatTime } from './dateFormatter'
 
 export const PERCENTAGE_TYPES = ['Default', 'Custom', 'Auto']
 
@@ -106,4 +107,19 @@ export const getPercentageTypeBadgeClass = (item) => {
   if (type === 'Auto') return 'bg-amber-100 text-amber-800'
   if (type === 'Custom') return 'bg-blue-100 text-blue-800'
   return 'bg-gray-100 text-gray-600'
+}
+
+// Value used for local column sorting / filtering of a client percentage row.
+// Keys: login, name, percentage, type, comment, updatedAt.
+export const percentageColumnValue = (item, key) => {
+  if (key === 'login') return Number(item.client_login ?? item.login)
+  if (key === 'name') return item.client_name ?? item.name ?? ''
+  if (key === 'percentage') return Number(item.percentage ?? 0)
+  if (key === 'type') return getPercentageType(item)
+  if (key === 'updatedAt') {
+    // Match the server wall clock displayed by formatDate, including epoch/string aliases.
+    const parts = formatTime(item.updated_at, '').match(/^(\d{2})\/(\d{2})\/(\d{4})(?: (\d{2}):(\d{2}):(\d{2}))?$/)
+    return parts ? Date.UTC(+parts[3], +parts[2] - 1, +parts[1], +(parts[4] || 0), +(parts[5] || 0), +(parts[6] || 0)) / 1000 : undefined
+  }
+  return item[key] ?? ''
 }

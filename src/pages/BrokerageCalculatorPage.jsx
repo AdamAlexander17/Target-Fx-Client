@@ -15,6 +15,7 @@ import {
   calculatorNumber, calculatorData, calculatorReport, changedCalculatorRates,
   calculatorUsdRate, calculatorExportView, changedGroupRates, calculatorRateRows, calculatorClientRateScope,
 } from '../utils/brokerageCalculator'
+import useLastKnownTotalPages from '../hooks/useLastKnownTotalPages'
 
 const format = (value, decimals = 2) => {
   const number = calculatorNumber(value)
@@ -811,7 +812,7 @@ export default function BrokerageCalculatorPage() {
   })
   const rows = report?.logins || []
   const summary = report?.summary
-  const pages = report?.pagination.total_pages || 1
+  const pages = useLastKnownTotalPages(report?.pagination?.total_pages || 1, Boolean(report))
   const pending = (report?.pending || []).filter(row => !pendingIssue || row.issue === pendingIssue)
   const pendingPages = Math.max(1, Math.ceil(pending.length / 250))
   const entries = rows.flatMap(row => (row.exchanges || []).map(exchange => ({ login: row.login, name: row.name, exchange })))

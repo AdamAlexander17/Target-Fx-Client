@@ -26,6 +26,7 @@ import ColumnFilterTrigger from './ColumnFilterTrigger'
 import ColumnFilterMenu from './ColumnFilterMenu'
 import useColumnFilters from '../hooks/useColumnFilters'
 import { matchesColumnFilter, rowFieldValue, sortRowsByColumn } from '../utils/columnFilters'
+import useLastKnownTotalPages from '../hooks/useLastKnownTotalPages'
 
 const DEAL_FIELDS = { netType: 'action', netVolume: 'volume', averagePrice: 'price', totalProfit: 'profit' }
 const dealFilterKind = key => key === 'time' ? 'date' : ['symbol', 'netType', 'action', 'entry'].includes(key) ? 'text' : 'number'
@@ -595,7 +596,7 @@ export default function LiveDealingModule() {
   const sortedDeals = useMemo(() => sortRowsByColumn(dealFilterRows(ibFilteredDeals, activeColumnFilters), dealSortValue, sortColumn, sortDirection), [ibFilteredDeals, activeColumnFilters, sortColumn, sortDirection])
   // All local conditions and global sorting precede slicing AND counting.
   const totalDealsCount = hasCurrentDeals ? (hasColumnFilters ? sortedDeals.length : serverDealsCount) : 0
-  const totalDealsPages = Math.max(1, Math.ceil(totalDealsCount / itemsPerPage))
+  const totalDealsPages = useLastKnownTotalPages(Math.max(1, Math.ceil(totalDealsCount / itemsPerPage)), hasCurrentDeals)
   const displayPage = Math.min(currentPage, totalDealsPages)
   const displayDeals = hasColumnFilters
     ? sortedDeals.slice((displayPage - 1) * itemsPerPage, displayPage * itemsPerPage)
@@ -1145,11 +1146,11 @@ const profit = deal.rawData?.profit || 0
                 <input
                   type="number"
                   min="1"
-                  max={Math.ceil(totalDealsCount / itemsPerPage) || 1}
+                  max={totalDealsPages}
                   value={currentPage}
                   onChange={(e) => {
                     const page = Number(e.target.value);
-                    const maxPage = Math.ceil(totalDealsCount / itemsPerPage) || 1;
+                    const maxPage = totalDealsPages;
                     if (!isNaN(page) && page >= 1 && page <= maxPage) {
                       setCurrentPage(page);
                     }
@@ -1158,15 +1159,15 @@ const profit = deal.rawData?.profit || 0
                   aria-label="Current page"
                 />
                 <span className="text-[#9CA3AF]">/</span>
-                <span>{Math.ceil(totalDealsCount / itemsPerPage) || 1}</span>
+                <span>{totalDealsPages}</span>
               </div>
 
               {/* Next button */}
               <button 
-                onClick={() => setCurrentPage(prev => Math.min(Math.ceil(totalDealsCount / itemsPerPage) || 1, prev + 1))}
-                disabled={currentPage >= (Math.ceil(totalDealsCount / itemsPerPage) || 1)}
+                onClick={() => setCurrentPage(prev => Math.min(totalDealsPages, prev + 1))}
+                disabled={currentPage >= (totalDealsPages)}
                 className={`h-10 w-9 rounded-xl bg-transparent border border-[#D5DEEA] flex items-center justify-center transition-colors flex-shrink-0 ${
-                  currentPage >= (Math.ceil(totalDealsCount / itemsPerPage) || 1) ? 'opacity-40 cursor-not-allowed' : 'hover:bg-gray-50 cursor-pointer'
+                  currentPage >= (totalDealsPages) ? 'opacity-40 cursor-not-allowed' : 'hover:bg-gray-50 cursor-pointer'
                 }`}
               >
                 <svg width="12" height="12" viewBox="0 0 20 20" fill="none">

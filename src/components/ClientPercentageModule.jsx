@@ -21,9 +21,9 @@ import ColumnFilterTrigger from './ColumnFilterTrigger'
 import AutoPercentageModal from './AutoPercentageModal'
 import { useGroups } from '../contexts/groupContextStore'
 import { applyCumulativeFilters } from '../utils/mobileFilters'
-import { getPercentageType, filterPercentageTypes, createPercentageLoader, loadPercentageClients, PERCENTAGE_TYPES } from '../utils/percentageType'
+import { getPercentageType, filterPercentageTypes, createPercentageLoader, loadPercentageClients, PERCENTAGE_TYPES, percentageColumnValue } from '../utils/percentageType'
 import { createLatestRequest } from '../utils/latestRequest'
-import { formatDate, formatTime } from '../utils/dateFormatter'
+import { formatDate } from '../utils/dateFormatter'
 import { filterRowsByColumnFilters, sortRowsByColumn } from '../utils/columnFilters'
 
 
@@ -37,18 +37,6 @@ const formatCompactIndian = (v) => {
   if (abs >= 1e5) return sign + (abs / 1e5).toFixed(2) + 'L'
   if (abs >= 1e3) return sign + (abs / 1e3).toFixed(2) + 'K'
   return sign + abs.toFixed(2)
-}
-
-const percentageColumnValue = (item, key) => {
-  if (key === 'login') return Number(item.client_login ?? item.login)
-  if (key === 'percentage') return Number(item.percentage ?? 0)
-  if (key === 'type') return getPercentageType(item)
-  if (key === 'updatedAt') {
-    // Match the server wall clock displayed by formatDate, including epoch/string aliases.
-    const parts = formatTime(item.updated_at, '').match(/^(\d{2})\/(\d{2})\/(\d{4})(?: (\d{2}):(\d{2}):(\d{2}))?$/)
-    return parts ? Date.UTC(+parts[3], +parts[2] - 1, +parts[1], +(parts[4] || 0), +(parts[5] || 0), +(parts[6] || 0)) / 1000 : undefined
-  }
-  return item[key] ?? ''
 }
 
 export default function ClientPercentageModule() {
@@ -414,6 +402,17 @@ export default function ClientPercentageModule() {
     fetchAllClientPercentages(serverPage, false)
     return () => requests.invalidate()
   }, [serverPage, fetchAllClientPercentages])
+
+  // Re-sorting keeps the loaded list on screen (sorting itself is local), but also
+  // quietly re-fetches it when the cached copy is older than the loader's 30s
+  // window, so clients added or edited elsewhere show up without a loading flash.
+  useEffect(() => {
+    if (!sortColumn) return undefined
+    const requests = percentageRequests.current
+    fetchAllClientPercentages(serverPage, false)
+    return () => requests.invalidate()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sortColumn, sortDirection])
 
   // Query changes must not leave the user on an empty later page.
   useEffect(() => {

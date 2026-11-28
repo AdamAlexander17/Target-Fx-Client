@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
-import { openBillPreview, saveBillFile } from '../utils/billDownloads'
+import { openBillPreview, saveBillFile, telegramWebApp } from '../utils/billDownloads'
 
 export default function BillDownloadDialog({ files, onClose }) {
   const [active, setActive] = useState(null)
   const [statuses, setStatuses] = useState({})
+  const inTelegram = Boolean(telegramWebApp())
   const locked = useRef(false)
   const dialog = useRef(null)
   // Deliberately omit query/hash launch data and credentials from the ordinary app link.
@@ -65,8 +66,8 @@ export default function BillDownloadDialog({ files, onClose }) {
   return (
     <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/40 p-4">
       <section ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="bill-download-title" aria-describedby="bill-download-help" aria-busy={active !== null} className="max-h-[85dvh] w-full max-w-lg overflow-y-auto rounded-xl bg-white p-5 shadow-xl">
-        <h2 id="bill-download-title" className="text-lg font-semibold text-slate-900">Save bills</h2>
-        <p id="bill-download-help" className="mt-2 text-sm text-slate-600">{files.length} file(s) ready on this device; no download upload is needed. Save file opens your device’s file picker or sharing options when supported, otherwise requests a download.</p>
+        <h2 id="bill-download-title" className="text-lg font-semibold text-slate-900">{files.length === 1 ? 'Your bill is ready' : `${files.length} bills ready`}</h2>
+        <p id="bill-download-help" className="mt-2 text-sm text-slate-600">Tap <b>Save file</b> and choose where to keep it, for example Files, Drive or WhatsApp. The PDF is already prepared on this device.</p>
         <ul className="mt-4 space-y-3">
           {files.map(({ filename }, index) => (
             <li key={`${index}-${filename}`} className="rounded-lg border border-slate-200 p-3">
@@ -79,8 +80,14 @@ export default function BillDownloadDialog({ files, onClose }) {
             </li>
           ))}
         </ul>
-        <p className="mt-3 text-xs text-slate-500">Some Telegram clients block saving or previews. For PDFs, try preview then save from the viewer. For ZIPs or if nothing opens, open this app in Chrome, Edge, or Safari, sign in, and download again from Bills.</p>
-        <a href={browserUrl} target="_blank" rel="noopener noreferrer" aria-disabled={active !== null} tabIndex={active !== null ? -1 : 0} onClick={event => { if (locked.current) event.preventDefault() }} className="mt-3 block text-sm text-blue-600 underline">Open in browser</a>
+        {inTelegram ? (
+          <>
+            <p className="mt-3 text-xs text-slate-500">Some Telegram clients block saving or previews. For PDFs, try preview then save from the viewer. For ZIPs or if nothing opens, open this app in Chrome, Edge, or Safari, sign in, and download again from Bills.</p>
+            <a href={browserUrl} target="_blank" rel="noopener noreferrer" aria-disabled={active !== null} tabIndex={active !== null ? -1 : 0} onClick={event => { if (locked.current) event.preventDefault() }} className="mt-3 block text-sm text-blue-600 underline">Open in browser</a>
+          </>
+        ) : (
+          <p className="mt-3 text-xs text-slate-500">If nothing opens, use <b>Open PDF preview</b> and save from the viewer’s share button.</p>
+        )}
         <button disabled={active !== null} onClick={onClose} className="mt-4 rounded border border-slate-300 px-4 py-2 text-sm disabled:opacity-50">Close</button>
       </section>
     </div>

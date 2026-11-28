@@ -20,6 +20,7 @@ import { useGroups } from '../contexts/groupContextStore'
 import { useData } from '../contexts/dataContextStore'
 import { brokerAPI } from '../services/api'
 import { formatTime } from '../utils/dateFormatter'
+import useLastKnownTotalPages from '../hooks/useLastKnownTotalPages'
 
 const formatNum = (n) => {
   const v = Number(n || 0)
@@ -819,8 +820,11 @@ export default function Client2Module() {
   }
 
   // Only unfiltered queries use server pages. Sort all matches before slicing.
-  const totalPages = hasColumnFilters ? Math.max(1, Math.ceil(filteredClients.length / itemsPerPage))
-    : hasCurrentClients ? serverPages ?? Math.max(1, Math.ceil(totalClients / itemsPerPage)) : 1
+  const totalPages = useLastKnownTotalPages(
+    hasColumnFilters ? Math.max(1, Math.ceil(filteredClients.length / itemsPerPage))
+      : serverPages ?? Math.max(1, Math.ceil(totalClients / itemsPerPage)),
+    hasColumnFilters || hasCurrentClients,
+  )
   const displayPage = Math.min(currentPage, totalPages)
   const paginatedClients = hasColumnFilters
     ? filteredClients.slice((displayPage - 1) * itemsPerPage, displayPage * itemsPerPage) : filteredClients
